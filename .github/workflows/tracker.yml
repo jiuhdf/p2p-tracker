@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
+    inputs:
+      test_telegram:
+        description: "Send a Telegram test message"
+        type: boolean
+        default: false
 permissions:
   contents: write
 jobs:
@@ -15,6 +20,10 @@ jobs:
           python-version: "3.12"
       - run: pip install requests
       - run: python tracker.py
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_TEST: ${{ inputs.test_telegram }}
       - run: |
           git config user.name "tracker-bot"
           git config user.email "bot@users.noreply.github.com"
