@@ -12,6 +12,17 @@ EXTRA_SIZES = [200000, 500000, 1000000]
 # Alert rule: tell me on Telegram when buying is cheaper than selling (negative gap).
 ALERT_BELOW_GAP_NGN = 0.0
 
+# Daily summary: sent once a day, the first run at or after this Lagos hour.
+SUMMARY_HOUR = 21
+SUMMARY_STATE = "summary_state.txt"      # remembers the last day a summary was sent
+SUMMARY_FROM = "2026-12-04 22:30:00"     # ignore older rows (they included fixed-size ads)
+BANK_CHARGE_NGN = 50
+CAPTURE = 0.5                            # assume we keep half of the gap
+
+
+def lagos_now():
+    return datetime.now(LAGOS)
+
 
 def fetch_ads(side, amount, pages=3):
     """Fetch raw ads for one side, asking Bybit for ads that fit `amount` NGN."""
@@ -62,24 +73,77 @@ def write_row(path, header, row):
 
 
 def send_telegram(text):
-    """Send a Telegram message. Never raises, never prints the token."""
+    """Send a Telegram message. Never raises, never prints the token. Returns True if sent."""
     token = os.environ.get("TELEGRAM_TOKEN")
     chat = os.environ.get("TELEGRAM_CHAT_ID")
     if not token or not chat:
         print("telegram not configured, skipping")
-        return
+        return False
     try:
         r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
                           json={"chat_id": chat, "text": text}, timeout=20)
         print("telegram status", r.status_code)
         if r.status_code != 200:
             print(r.text[:150])
+            return False
+        return True
     except Exception as e:
         print("telegram failed:", type(e).__name__)
+        return False
+
+
+def build_summary(now):
+    """Text summary of the last 24 hours from the sizes log, or None if there is no data."""
+    since = max(now - timedelta(hours=24),
+                datetime.strptime(SUMMARY_FROM, "%Y-%m-%d %H:%M:%S").replace(tzinfo=LAGOS))
+    by_size, stamps = {}, set()
+    with open(SIZES_LOG, newline="") as f:
+        for r in csv.DictReader(f):
+            t = datetime.strptime(r["time"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=LAGOS)
+            if t < since:
+                continue
+            stamps.add(r["time"])
+            if r["gap_ngn"] == "":
+                continue
+            by_size.setdefault(int(r["size_ngn"]), []).append(
+                (float(r["gap_ngn"]), float(r["best_buy"])))
+    if not by_size:
+        return None
+    lines = ["P2P daily summary (" + now.strftime("%Y-%m-%d %H:%M") + " Lagos)",
+             f"Checks logged in the window: {len(stamps)} (about 96 expected per 24h)", ""]
+    for size in sorted(by_size):
+        gaps = sorted(g for g, _ in by_size[size])
+        price = sum(p for _, p in by_size[size]) / len(by_size[size])
+        n = len(gaps)
+        median = gaps[n // 2] if n % 2 else (gaps[n // 2 - 1] + gaps[n // 2]) / 2
+        est = median * CAPTURE * (size / price) - BANK_CHARGE_NGN
+        negs = sum(g < 0 for g in gaps)
+        lines.append(f"{size:,} NGN: median gap {median:.2f} | widest {gaps[-1]:.2f} | "
+                     f"negative {negs} | est. {est:+,.0f} NGN per round trip")
+    lines += ["", f"Estimates assume you keep {int(CAPTURE * 100)}% of the median gap and pay one "
+                  f"{BANK_CHARGE_NGN} NGN bank charge per round trip. They are not results."]
+    return "\n".join(lines)
+
+
+def maybe_send_summary(now):
+    """Send the daily summary once per day (or on demand when SUMMARY_NOW=true)."""
+    manual = os.environ.get("SUMMARY_NOW") == "true"
+    today = now.strftime("%Y-%m-%d")
+    last = open(SUMMARY_STATE).read().strip() if os.path.exists(SUMMARY_STATE) else ""
+    if not manual and (now.hour < SUMMARY_HOUR or last == today):
+        return
+    text = build_summary(now)
+    if text is None:
+        print("summary: no data in window")
+        return
+    if send_telegram(text) and not manual:
+        with open(SUMMARY_STATE, "w") as f:
+            f.write(today)
 
 
 def main():
-    now = datetime.now(LAGOS).strftime("%Y-%m-%d %H:%M:%S")
+    now_dt = lagos_now()
+    now = now_dt.strftime("%Y-%m-%d %H:%M:%S")
 
     if os.environ.get("TELEGRAM_TEST") == "true":
         send_telegram("P2P tracker is connected. Alerts will arrive here (Lagos time: " + now + ").")
@@ -141,6 +205,12 @@ def main():
                       + "\n".join(alerts)
                       + "\n\nCheck the ads in the Bybit app first. Crossed prices are often "
                         "traps, mispriced ads, or ads with special terms.")
+
+    # 3) Daily summary (never allowed to break the run)
+    try:
+        maybe_send_summary(now_dt)
+    except Exception as e:
+        print("summary failed:", type(e).__name__, e)
 
 
 if __name__ == "__main__":
