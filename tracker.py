@@ -11,6 +11,7 @@ EXTRA_SIZES = [200000, 500000, 1000000]
 
 # Alert rule: tell me on Telegram when buying is cheaper than selling (negative gap).
 ALERT_BELOW_GAP_NGN = 0.0
+MIN_ALERT_PROFIT_NGN = 100   # skip windows that would not even pay for the bank charge
 
 # Daily summary: sent once a day, the first run at or after this Lagos hour.
 SUMMARY_HOUR = 21
@@ -119,7 +120,7 @@ def build_summary(now):
         est = median * CAPTURE * (size / price) - BANK_CHARGE_NGN
         negs = sum(g < 0 for g in gaps)
         lines.append(f"{size:,} NGN: median gap {median:.2f} | widest {gaps[-1]:.2f} | "
-                     f"negative {negs} | est. {est:+,.0f} NGN per round trip")
+                     f"crossed (buy cheaper than sell) {negs} | est. {est:+,.0f} NGN per round trip")
     lines += ["", f"Estimates assume you keep {int(CAPTURE * 100)}% of the median gap and pay one "
                   f"{BANK_CHARGE_NGN} NGN bank charge per round trip. They are not results."]
     return "\n".join(lines)
@@ -195,16 +196,26 @@ def main():
             write_row(SIZES_LOG, header, row)
             print("size", size, "gap", gap, "ads", len(b), len(s))
             if gap != "" and gap < ALERT_BELOW_GAP_NGN:
-                alerts.append(f"{size:,} NGN: buy at {bb['price']} / sell at {bs['price']} "
-                              f"(gap {gap}). USDT left: buy {bb['usdt_left']:.0f}, sell {bs['usdt_left']:.0f}")
+                # Crossed market: the cheapest ad to BUY from is priced below the best ad to SELL to.
+                usdt = size / bb["price"]
+                profit = (bs["price"] - bb["price"]) * usdt - BANK_CHARGE_NGN
+                if profit >= MIN_ALERT_PROFIT_NGN:
+                    alerts.append(
+                        f"{size:,} NGN: BUY at {bb['price']}, then SELL at {bs['price']} "
+                        f"= about {profit:+,.0f} NGN after the {BANK_CHARGE_NGN} NGN bank charge.\n"
+                        f"  Buy ad: {bb['usdt_left']:.0f} USDT left, payment ids {bb['payments']}\n"
+                        f"  Sell ad: {bs['usdt_left']:.0f} USDT left, payment ids {bs['payments']}")
         except Exception as e:
             print("size", size, "log failed:", e)
 
     if alerts:
-        send_telegram("P2P alert, negative gap (" + now + " Lagos time)\n"
+        send_telegram("P2P opportunity window (" + now + " Lagos time)\n"
+                      "You can currently buy USDT cheaper than you can sell it (the log calls "
+                      "this a negative gap).\n\n"
                       + "\n".join(alerts)
-                      + "\n\nCheck the ads in the Bybit app first. Crossed prices are often "
-                        "traps, mispriced ads, or ads with special terms.")
+                      + "\n\nThese windows are rare and usually last one check. Open the ads in the "
+                        "Bybit app and read their terms first. Crossed prices can be traps, "
+                        "mispriced ads, or ads with special conditions.")
 
     # 3) Daily summary (never allowed to break the run)
     try:
