@@ -1,0 +1,6 @@
+https://api.bybit.com/v5/market/tickers?category=linear -> HTTP 403 -> {     error:The Amazon CloudFront distribution is configured to block access from your country }
+https://api.bytick.com/v5/market/tickers?category=linear -> HTTP 403 -> {     error:The Amazon CloudFront distribution is configured to block access from your country }
+https://api.bybit.nl/v5/market/tickers?category=linear -> HTTP 403 -> {     error:The Amazon CloudFront distribution is configured to block access from your country }
+https://api2.bybit.com/v5/market/tickers?category=linear -> HTTP 404 -> <html> <head><title>404 Not Found</title></head> <body> <center><h1>404 Not Found</h1></center> <hr><center>nginx</center> <script type="text/javascript"  
+https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT -> HTTP 451 -> {   "code": 0,   "msg": "Service unavailable from a restricted location according to 'b. Eligibility' in https://www.binance.com/en/terms. Please contact custom
+https://www.okx.com/api/v5/public/funding-rate?instId=BTC-USDT-SWAP -> HTTP 200 -> {"code":"0","data":[{"formulaType":"withRate","fundingRate":"0.0000352939082755","fundingTime":"1796515200000","impactValue":"20000.0000000000000000","instId":"
