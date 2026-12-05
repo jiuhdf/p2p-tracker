@@ -1,8 +1,0 @@
-https://www.okx.com/api/v5/public/funding-rate?instId=ANY -> HTTP 200 -> {"code":"0","data":[{"formulaType":"withRate","fundingRate":"-0.0002046267441071","fundingTime":"1796515200000","impactV
-https://api.bitget.com/api/v2/mix/market/tickers?productType=USDT-FUTURES -> HTTP 200 -> {"code":"00000","msg":"success","requestTime":1796502963516,"data":[{"symbol":"BTCUSDT","lastPr":"43293","askPr":"43287.
-https://api.gateio.ws/api/v4/futures/usdt/tickers -> HTTP 200 -> [{"last":"0.00316","low_24h":"0.0029","high_24h":"0.00355","volume_24h":"104146408","change_percentage":"-10.48","change
-https://contract.mexc.com/api/v1/contract/funding_rate -> HTTP 200 -> {"success":true,"code":0,"data":[{"symbol":"BTC_USDT","fundingRate":0.000061,"maxFundingRate":0.0018,"minFundingRate":-0
-https://api-futures.kucoin.com/api/v1/contracts/active -> HTTP 200 -> {"code":"200000","data":[{"symbol":"XBTUSDTM","displaySymbol":"XBTUSDTM","rootSymbol":"USDT","type":"FFWCSX","firstOpenD
-https://www.deribit.com/api/v2/public/get_funding_rate_value?instrument_name=BTC-PERPETUAL&start_timestamp=1796000000000&end_timestamp=1796500000000 -> HTTP 200 -> {"jsonrpc":"2.0","result":-0.004969509306173639,"usIn":1796502965924727,"usOut":1796502965930511,"usDiff":5784,"testnet"
-https://futures.kraken.com/derivatives/api/v3/tickers -> HTTP 200 -> {"result":"success","serverTime":"2026-12-05T20:36:06.116Z","tickers":[{"symbol":"FF_SOLUSD_261225","last":56.53,"lastTi
-hyperliquid info -> HTTP 200 -> [{"universe":[{"szDecimals":5,"name":"BTC","maxLeverage":40,"marginTableId":56},{"szDecimals":4,"name":"ETH","maxLeverag
