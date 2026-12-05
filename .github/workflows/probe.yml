@@ -10,15 +10,18 @@ jobs:
       - run: |
           : > probe_result.txt
           for url in \
-            "https://api.bybit.com/v5/market/tickers?category=linear" \
-            "https://api.bytick.com/v5/market/tickers?category=linear" \
-            "https://api.bybit.nl/v5/market/tickers?category=linear" \
-            "https://api2.bybit.com/v5/market/tickers?category=linear" \
-            "https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT" \
-            "https://www.okx.com/api/v5/public/funding-rate?instId=BTC-USDT-SWAP"; do
+            "https://www.okx.com/api/v5/public/funding-rate?instId=ANY" \
+            "https://api.bitget.com/api/v2/mix/market/tickers?productType=USDT-FUTURES" \
+            "https://api.gateio.ws/api/v4/futures/usdt/tickers" \
+            "https://contract.mexc.com/api/v1/contract/funding_rate" \
+            "https://api-futures.kucoin.com/api/v1/contracts/active" \
+            "https://www.deribit.com/api/v2/public/get_funding_rate_value?instrument_name=BTC-PERPETUAL&start_timestamp=1796000000000&end_timestamp=1796500000000" \
+            "https://futures.kraken.com/derivatives/api/v3/tickers"; do
             code=$(curl -s -m 20 -o /tmp/out.txt -w "%{http_code}" -A "Mozilla/5.0" "$url" || true)
-            echo "$url -> HTTP $code -> $(head -c 160 /tmp/out.txt | tr '\n' ' ')" >> probe_result.txt
+            echo "$url -> HTTP $code -> $(head -c 120 /tmp/out.txt | tr '\n' ' ')" >> probe_result.txt
           done
+          code=$(curl -s -m 20 -o /tmp/out.txt -w "%{http_code}" -A "Mozilla/5.0" -H "Content-Type: application/json" -d '{"type":"metaAndAssetCtxs"}' "https://api.hyperliquid.xyz/info" || true)
+          echo "hyperliquid info -> HTTP $code -> $(head -c 120 /tmp/out.txt | tr '\n' ' ')" >> probe_result.txt
           cat probe_result.txt
       - run: |
           git config user.name "tracker-bot"
