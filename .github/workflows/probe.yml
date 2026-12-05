@@ -1,0 +1,29 @@
+name: probe
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          : > probe_result.txt
+          for url in \
+            "https://api.bybit.com/v5/market/tickers?category=linear" \
+            "https://api.bytick.com/v5/market/tickers?category=linear" \
+            "https://api.bybit.nl/v5/market/tickers?category=linear" \
+            "https://api2.bybit.com/v5/market/tickers?category=linear" \
+            "https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT" \
+            "https://www.okx.com/api/v5/public/funding-rate?instId=BTC-USDT-SWAP"; do
+            code=$(curl -s -m 20 -o /tmp/out.txt -w "%{http_code}" -A "Mozilla/5.0" "$url" || true)
+            echo "$url -> HTTP $code -> $(head -c 160 /tmp/out.txt | tr '\n' ' ')" >> probe_result.txt
+          done
+          cat probe_result.txt
+      - run: |
+          git config user.name "tracker-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add probe_result.txt
+          git commit -m "probe result" || exit 0
+          git pull -q --rebase origin main || true
+          git push
