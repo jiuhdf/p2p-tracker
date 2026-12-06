@@ -4,10 +4,21 @@ from datetime import datetime, timezone, timedelta
 URL = "https://api2.bybit.com/fiat/otc/item/online"
 HEADERS = {"User-Agent": "Mozilla/5.0", "Content-Type": "application/json"}
 LAGOS = timezone(timedelta(hours=1))
-LOG = "p2p_log.csv"          # original log: 50,000 NGN only (format unchanged)
-SIZES_LOG = "p2p_sizes.csv"  # several trade sizes + best-ad details
+LOG = "p2p_log.csv"                 # original log: 50,000 NGN only, raw best prices (format unchanged)
+SIZES_LOG = "p2p_sizes.csv"         # several trade sizes, raw best prices + best-ad details
+CONFIRMED_LOG = "p2p_confirmed.csv" # several trade sizes, prices confirmed against other advertisers
 BASE_AMOUNT = 50000
 EXTRA_SIZES = [200000, 500000, 1000000]
+
+# Terms used in this file, from the advertiser's point of view:
+#   Sell ad = an advertiser SELLS USDT  -> you BUY from it  (Bybit side "1") -> lowest price is best for you
+#   Buy ad  = an advertiser BUYS USDT   -> you SELL to it   (Bybit side "0") -> highest price is best for you
+
+# Price confirmation: a best price only counts when at least SUPPORT_NEEDED of the next
+# LOOKAHEAD other advertisers are within TOL_PCT percent of it. Otherwise it is skipped as an outlier.
+LOOKAHEAD = 3
+SUPPORT_NEEDED = 2
+TOL_PCT = 0.10
 
 # Alert rule: tell me on Telegram when buying is cheaper than selling (negative gap).
 ALERT_BELOW_GAP_NGN = 0.0
@@ -16,7 +27,7 @@ MIN_ALERT_PROFIT_NGN = 100   # skip windows that would not even pay for the bank
 # Daily summary: sent once a day, the first run at or after this Lagos hour.
 SUMMARY_HOUR = 21
 SUMMARY_STATE = "summary_state.txt"      # remembers the last day a summary was sent
-SUMMARY_FROM = "2026-12-04 22:30:00"     # ignore older rows (they included fixed-size ads)
+SUMMARY_FROM = "2026-12-06 00:00:00"     # the confirmed log starts on this day
 BANK_CHARGE_NGN = 50
 CAPTURE = 0.5                            # assume we keep half of the gap
 
@@ -54,6 +65,7 @@ def usable_ads(items, amount, skip_fixed=False):
             ads.append({
                 "price": price,
                 "ad_id": i["id"],
+                "nick": i.get("nickName") or i["id"],   # only used in memory, never logged
                 "usdt_left": float(i["lastQuantity"]),
                 "min_ngn": mn,
                 "max_ngn": mx,
@@ -62,6 +74,33 @@ def usable_ads(items, amount, skip_fixed=False):
                 "payments": "|".join(str(x) for x in i.get("payments", [])),
             })
     return ads
+
+
+def one_per_advertiser(ads, want_high):
+    """Keep each advertiser's best ad only, best price first."""
+    best = {}
+    for a in ads:
+        k = a["nick"]
+        better = k not in best or (a["price"] > best[k]["price"] if want_high
+                                   else a["price"] < best[k]["price"])
+        if better:
+            best[k] = a
+    return sorted(best.values(), key=lambda a: a["price"], reverse=want_high)
+
+
+def confirmed_best(ads, want_high):
+    """Return (ad, skipped, advertisers). Walks down from the best price and returns the first
+    ad that at least SUPPORT_NEEDED of the next LOOKAHEAD *different* advertisers agree with
+    (within TOL_PCT). `skipped` is how many better-priced advertisers were rejected as outliers.
+    Returns ad=None when no price can be confirmed."""
+    ordered = one_per_advertiser(ads, want_high)
+    for idx, ad in enumerate(ordered):
+        following = ordered[idx + 1: idx + 1 + LOOKAHEAD]
+        tol = ad["price"] * TOL_PCT / 100
+        support = sum(abs(n["price"] - ad["price"]) <= tol for n in following)
+        if support >= SUPPORT_NEEDED:
+            return ad, idx, len(ordered)
+    return None, len(ordered), len(ordered)
 
 
 def write_row(path, header, row):
@@ -94,11 +133,11 @@ def send_telegram(text):
 
 
 def build_summary(now):
-    """Text summary of the last 24 hours from the sizes log, or None if there is no data."""
+    """Text summary of the last 24 hours from the confirmed log, or None if there is no data."""
     since = max(now - timedelta(hours=24),
                 datetime.strptime(SUMMARY_FROM, "%Y-%m-%d %H:%M:%S").replace(tzinfo=LAGOS))
-    by_size, stamps = {}, set()
-    with open(SIZES_LOG, newline="") as f:
+    by_size, stamps, outlier_stamps = {}, set(), set()
+    with open(CONFIRMED_LOG, newline="") as f:
         for r in csv.DictReader(f):
             t = datetime.strptime(r["time"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=LAGOS)
             if t < since:
@@ -106,12 +145,16 @@ def build_summary(now):
             stamps.add(r["time"])
             if r["gap_ngn"] == "":
                 continue
+            if r["raw_you_buy_at"] != r["you_buy_at"] or r["raw_you_sell_at"] != r["you_sell_at"]:
+                outlier_stamps.add(r["time"])
             by_size.setdefault(int(r["size_ngn"]), []).append(
-                (float(r["gap_ngn"]), float(r["best_buy"])))
+                (float(r["gap_ngn"]), float(r["you_buy_at"])))
     if not by_size:
         return None
     lines = ["P2P daily summary (" + now.strftime("%Y-%m-%d %H:%M") + " Lagos)",
-             f"Checks logged in the window: {len(stamps)} (about 96 expected per 24h)", ""]
+             f"Checks logged in the window: {len(stamps)} (about 96 expected per 24h)",
+             "Gap = lowest confirmed Sell-ad price (where you buy) minus highest confirmed "
+             "Buy-ad price (where you sell).", ""]
     for size in sorted(by_size):
         gaps = sorted(g for g, _ in by_size[size])
         price = sum(p for _, p in by_size[size]) / len(by_size[size])
@@ -121,8 +164,10 @@ def build_summary(now):
         negs = sum(g < 0 for g in gaps)
         lines.append(f"{size:,} NGN: median gap {median:.2f} | widest {gaps[-1]:.2f} | "
                      f"crossed (buy cheaper than sell) {negs} | est. {est:+,.0f} NGN per round trip")
-    lines += ["", f"Estimates assume you keep {int(CAPTURE * 100)}% of the median gap and pay one "
-                  f"{BANK_CHARGE_NGN} NGN bank charge per round trip. They are not results."]
+    lines += ["", f"Outlier prices skipped (not confirmed by other advertisers): "
+                  f"in {len(outlier_stamps)} of {len(stamps)} checks.",
+              f"Estimates assume you keep {int(CAPTURE * 100)}% of the median gap and pay one "
+              f"{BANK_CHARGE_NGN} NGN bank charge per round trip. They are not results."]
     return "\n".join(lines)
 
 
@@ -165,7 +210,7 @@ def main():
                         "gap_ngn", "gap_pct", "ads_buy", "ads_sell"], row)
         print(row)
 
-    # 2) Multi-size log. Wrapped so a problem here can never break the original log.
+    # 2) Multi-size logs. Wrapped so a problem here can never break the original log.
     for size in EXTRA_SIZES:
         try:
             time.sleep(0.5)
@@ -177,12 +222,19 @@ def main():
               "ads_buy", "ads_sell",
               "buy_ad_id", "buy_usdt_left", "buy_min", "buy_max", "buy_orders_30d", "buy_payments",
               "sell_ad_id", "sell_usdt_left", "sell_min", "sell_max", "sell_orders_30d", "sell_payments"]
+    conf_header = ["time", "size_ngn", "you_buy_at", "you_sell_at", "gap_ngn", "gap_pct",
+                   "raw_you_buy_at", "raw_you_sell_at", "buy_skipped", "sell_skipped",
+                   "advertisers_selling", "advertisers_buying",
+                   "buy_from_ad_id", "buy_from_usdt_left", "buy_from_payments",
+                   "sell_to_ad_id", "sell_to_usdt_left", "sell_to_payments"]
     alerts = []
     for size, (raw_buy, raw_sell) in raw.items():
+        # From 2026-12-04 the sizes logs ignore fixed-size ads (min == max).
+        b = usable_ads(raw_buy, size, skip_fixed=True)   # Sell ads: you BUY from these
+        s = usable_ads(raw_sell, size, skip_fixed=True)  # Buy ads: you SELL to these
+
+        # 2a) Raw best prices (as before)
         try:
-            # From 2026-12-04 onward the sizes log ignores fixed-size ads (min == max).
-            b = usable_ads(raw_buy, size, skip_fixed=True)
-            s = usable_ads(raw_sell, size, skip_fixed=True)
             bb = min(b, key=lambda a: a["price"]) if b else None
             bs = max(s, key=lambda a: a["price"]) if s else None
             gap = round(bb["price"] - bs["price"], 2) if bb and bs else ""
@@ -194,24 +246,42 @@ def main():
                 row += ([ad["ad_id"], ad["usdt_left"], ad["min_ngn"], ad["max_ngn"],
                          ad["orders_30d"], ad["payments"]] if ad else [""] * 6)
             write_row(SIZES_LOG, header, row)
-            print("size", size, "gap", gap, "ads", len(b), len(s))
-            if gap != "" and gap < ALERT_BELOW_GAP_NGN:
-                # Crossed market: the cheapest ad to BUY from is priced below the best ad to SELL to.
-                usdt = size / bb["price"]
-                profit = (bs["price"] - bb["price"]) * usdt - BANK_CHARGE_NGN
+            print("size", size, "raw gap", gap, "ads", len(b), len(s))
+        except Exception as e:
+            print("size", size, "raw log failed:", e)
+
+        # 2b) Confirmed prices: each best price must be backed by other advertisers
+        try:
+            cb, bskip, badv = confirmed_best(b, want_high=False)
+            cs, sskip, sadv = confirmed_best(s, want_high=True)
+            raw_b = min(a["price"] for a in b) if b else ""
+            raw_s = max(a["price"] for a in s) if s else ""
+            cgap = round(cb["price"] - cs["price"], 2) if cb and cs else ""
+            cgap_pct = round(cgap / cb["price"] * 100, 3) if cb and cs else ""
+            row = [now, size, cb["price"] if cb else "", cs["price"] if cs else "", cgap, cgap_pct,
+                   raw_b, raw_s, bskip, sskip, badv, sadv]
+            for ad in (cb, cs):
+                row += ([ad["ad_id"], ad["usdt_left"], ad["payments"]] if ad else [""] * 3)
+            write_row(CONFIRMED_LOG, conf_header, row)
+            print("size", size, "confirmed gap", cgap, "skipped", bskip, sskip)
+            if cgap != "" and cgap < ALERT_BELOW_GAP_NGN:
+                # Crossed market: the cheapest confirmed Sell ad is priced below the best confirmed Buy ad.
+                usdt = size / cb["price"]
+                profit = (cs["price"] - cb["price"]) * usdt - BANK_CHARGE_NGN
                 if profit >= MIN_ALERT_PROFIT_NGN:
                     alerts.append(
-                        f"{size:,} NGN: BUY at {bb['price']}, then SELL at {bs['price']} "
-                        f"= about {profit:+,.0f} NGN after the {BANK_CHARGE_NGN} NGN bank charge.\n"
-                        f"  Buy ad: {bb['usdt_left']:.0f} USDT left, payment ids {bb['payments']}\n"
-                        f"  Sell ad: {bs['usdt_left']:.0f} USDT left, payment ids {bs['payments']}")
+                        f"{size:,} NGN: BUY at {cb['price']} (from a Sell ad), then SELL at "
+                        f"{cs['price']} (to a Buy ad) = about {profit:+,.0f} NGN after the "
+                        f"{BANK_CHARGE_NGN} NGN bank charge.\n"
+                        f"  Sell ad you buy from: {cb['usdt_left']:.0f} USDT left, payment ids {cb['payments']}\n"
+                        f"  Buy ad you sell to: {cs['usdt_left']:.0f} USDT left, payment ids {cs['payments']}")
         except Exception as e:
-            print("size", size, "log failed:", e)
+            print("size", size, "confirmed log failed:", e)
 
     if alerts:
         send_telegram("P2P opportunity window (" + now + " Lagos time)\n"
                       "You can currently buy USDT cheaper than you can sell it (the log calls "
-                      "this a negative gap).\n\n"
+                      "this a negative gap). Both prices are confirmed by other advertisers.\n\n"
                       + "\n".join(alerts)
                       + "\n\nThese windows are rare and usually last one check. Open the ads in the "
                         "Bybit app and read their terms first. Crossed prices can be traps, "
