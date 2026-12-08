@@ -132,6 +132,47 @@ def send_telegram(text):
         return False
 
 
+def biggest_outlier(since):
+    """Largest raw best price that other advertisers did NOT confirm, as a text line (or None).
+    Compares the raw log with the confirmed log. Only reports gaps of 3 NGN or more."""
+    def load(path):
+        out = {}
+        with open(path, newline="") as f:
+            for r in csv.DictReader(f):
+                t = datetime.strptime(r["time"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=LAGOS)
+                if t >= since:
+                    out[(r["time"], int(r["size_ngn"]))] = r
+        return out
+
+    conf, raw = load(CONFIRMED_LOG), load(SIZES_LOG)
+    events = []   # (difference, side, raw price, time, size)
+    for key, c in conf.items():
+        if raw.get(key) is None:
+            continue
+        if c["you_buy_at"] != "" and c["raw_you_buy_at"] != "":
+            d = float(c["you_buy_at"]) - float(c["raw_you_buy_at"])      # raw Sell ad was cheaper
+            if d > 0:
+                events.append((d, "Sell ad", float(c["raw_you_buy_at"]), key[0], key[1]))
+        if c["you_sell_at"] != "" and c["raw_you_sell_at"] != "":
+            d = float(c["raw_you_sell_at"]) - float(c["you_sell_at"])    # raw Buy ad was higher
+            if d > 0:
+                events.append((d, "Buy ad", float(c["raw_you_sell_at"]), key[0], key[1]))
+    if not events:
+        return None
+    diff, side, price, when, size = max(events)
+    if diff < 3:
+        return None
+    same = sorted({e[3] for e in events if e[1] == side and e[2] == price})
+    r = raw[(when, size)]
+    prefix = "buy" if side == "Sell ad" else "sell"
+    direction = "below" if side == "Sell ad" else "above"
+    return (f"Biggest unconfirmed outlier: a {side} at {price:g}, {diff:.0f} NGN {direction} the confirmed "
+            f"price (seen at the {size:,} NGN size). Present in {len(same)} check(s), "
+            f"{same[0][5:16]} to {same[-1][5:16]}. {float(r[prefix + '_usdt_left']):,.0f} USDT left, "
+            f"limits {float(r[prefix + '_min']):,.0f} to {float(r[prefix + '_max']):,.0f} NGN. "
+            f"No other advertiser priced near it, so alerts ignore it. Check it in the app before trusting it.")
+
+
 def build_summary(now):
     """Text summary of the last 24 hours from the confirmed log, or None if there is no data."""
     since = max(now - timedelta(hours=24),
@@ -146,7 +187,7 @@ def build_summary(now):
             if r["gap_ngn"] == "":
                 continue
             if r["raw_you_buy_at"] != r["you_buy_at"] or r["raw_you_sell_at"] != r["you_sell_at"]:
-                outlier_stamps.add(r["time"])
+                outlier_stamps.add((r["time"], r["size_ngn"]))
             by_size.setdefault(int(r["size_ngn"]), []).append(
                 (float(r["gap_ngn"]), float(r["you_buy_at"])))
     if not by_size:
@@ -164,9 +205,17 @@ def build_summary(now):
         negs = sum(g < 0 for g in gaps)
         lines.append(f"{size:,} NGN: median gap {median:.2f} | widest {gaps[-1]:.2f} | "
                      f"crossed (buy cheaper than sell) {negs} | est. {est:+,.0f} NGN per round trip")
-    lines += ["", f"Outlier prices skipped (not confirmed by other advertisers): "
-                  f"in {len(outlier_stamps)} of {len(stamps)} checks.",
-              f"Estimates assume you keep {int(CAPTURE * 100)}% of the median gap and pay one "
+    try:
+        outlier_line = biggest_outlier(since)
+    except Exception as e:
+        print("outlier line failed:", type(e).__name__, e)
+        outlier_line = None
+    readings = sum(len(v) for v in by_size.values())
+    lines += ["", f"Unconfirmed best prices skipped (no other advertiser near them): "
+                  f"{len(outlier_stamps)} of {readings} size readings."]
+    if outlier_line:
+        lines += [outlier_line]
+    lines += [f"Estimates assume you keep {int(CAPTURE * 100)}% of the median gap and pay one "
               f"{BANK_CHARGE_NGN} NGN bank charge per round trip. They are not results."]
     return "\n".join(lines)
 
