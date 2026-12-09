@@ -35,6 +35,8 @@ jobs:
           git add p2p_log.csv
           git add p2p_sizes.csv 2>/dev/null || true
           git add p2p_confirmed.csv 2>/dev/null || true
+          git add p2p_market.csv 2>/dev/null || true
+          git add alert_state.txt 2>/dev/null || true
           git add summary_state.txt 2>/dev/null || true
           git commit -m "log" || exit 0
           git push
