@@ -15,6 +15,7 @@ MARKET_LOG = "p2p_market.csv"    # MERCHANT VIEW (main log): confirmed competito
 #   Buy ad  = an advertiser BUYS USDT.  These are the competitors' BIDS. Our own Buy ad must sit just ABOVE the highest one.
 #   spread  = lowest Sell-ad price - highest Buy-ad price = the room a merchant has to work in.
 # Bybit side "1" = Sell ads, side "0" = Buy ads.
+REF_AMOUNT = 200000             # a real trade size (your starting size): ads must accept it
 TICK = 0.01                      # smallest price step when we undercut / outbid
 CAPITALS = [200000, 500000, 1000000]   # trade sizes used for the profit examples
 BANK_CHARGE_NGN = 50
@@ -67,12 +68,15 @@ def usable_ads(items, amount):
     return prices
 
 
-def credible_ads(items):
-    """Merchant view: any online advertiser with a good track record counts as a competitor.
-    Order sizes, limits and remaining stock are deliberately NOT used."""
+def credible_ads(items, amount):
+    """Merchant view: online advertisers with a good track record whose order limits accept a
+    real trade of `amount` NGN. Ads that only take tiny or fixed-size orders are not real competitors
+    (they pulled the spread negative). Remaining stock is deliberately NOT used."""
     ads = []
     for i in items:
-        if i["recentExecuteRate"] >= 95 and i["recentOrderNum"] >= 100 and i["isOnline"]:
+        lo, hi = float(i["minAmount"]), float(i["maxAmount"])
+        if (i["recentExecuteRate"] >= 95 and i["recentOrderNum"] >= 100 and i["isOnline"]
+                and lo != hi and lo <= amount <= hi):
             ads.append({"price": float(i["price"]), "ad_id": i["id"],
                         "nick": i.get("nickName") or i["id"]})   # nick is used in memory only
     return ads
@@ -143,8 +147,8 @@ MARKET_HEADER = ["time", "hour", "best_sell_ad", "best_buy_ad", "spread_ngn", "s
 
 def market_snapshot(now_dt):
     """One reading of the market. Returns a dict, or None when no price can be confirmed."""
-    sell_ads = credible_ads(fetch_ads("1", "", pages=4))   # competitors' asks
-    buy_ads = credible_ads(fetch_ads("0", "", pages=4))    # competitors' bids
+    sell_ads = credible_ads(fetch_ads("1", REF_AMOUNT, pages=4), REF_AMOUNT)   # competitors' asks
+    buy_ads = credible_ads(fetch_ads("0", REF_AMOUNT, pages=4), REF_AMOUNT)    # competitors' bids
     cs, s_skip, s_adv = confirmed_best(sell_ads, want_high=False)   # lowest confirmed Sell ad
     cb, b_skip, b_adv = confirmed_best(buy_ads, want_high=True)     # highest confirmed Buy ad
     if not cs or not cb:
