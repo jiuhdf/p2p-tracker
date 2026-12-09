@@ -1,2 +1,3 @@
 time,hour,best_sell_ad,best_buy_ad,spread_ngn,spread_pct,mid,raw_best_sell_ad,raw_best_buy_ad,sell_skipped,buy_skipped,advertisers_selling,advertisers_buying
 2026-12-09 11:04:47,11,1475.0,1478.0,-3.0,-0.203,1476.5,1475.0,1480.0,0,2,48,45
+2026-12-09 11:15:13,11,1475.85,1478.0,-2.15,-0.146,1476.92,1475.85,1480.02,0,2,50,38
