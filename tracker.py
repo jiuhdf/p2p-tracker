@@ -15,6 +15,7 @@ MARKET_LOG = "p2p_market.csv"    # MERCHANT VIEW (main log): confirmed competito
 #   Buy ad  = an advertiser BUYS USDT.  These are the competitors' BIDS. Our own Buy ad must sit just ABOVE the highest one.
 #   spread  = lowest Sell-ad price - highest Buy-ad price = the room a merchant has to work in.
 # Bybit side "1" = Sell ads, side "0" = Buy ads.
+BANK_TRANSFER_ID = "823"          # Bybit payment id for "Bank Transfer (Africa)"
 REF_AMOUNT = 200000             # a real trade size (your starting size): ads must accept it
 TICK = 0.01                      # smallest price step when we undercut / outbid
 CAPITALS = [200000, 500000, 1000000]   # trade sizes used for the profit examples
@@ -24,7 +25,9 @@ BANK_CHARGE_NGN = 50
 # LOOKAHEAD other advertisers are within TOL_PCT percent of it. Otherwise it is skipped as an outlier.
 LOOKAHEAD = 3
 SUPPORT_NEEDED = 2
-TOL_PCT = 0.10
+TOL_PCT = 0.15
+REF_TOP = 10         # the best REF_TOP advertisers set the reference price
+REF_TOL_PCT = 0.30   # a price further than this from that reference is an outlier, however many others sit at it
 
 # "Good time to enter" alert: the confirmed spread must be at least this wide in two checks in a row.
 WIDE_SPREAD_NGN = 7.0
@@ -71,12 +74,14 @@ def usable_ads(items, amount):
 def credible_ads(items, amount):
     """Merchant view: online advertisers with a good track record whose order limits accept a
     real trade of `amount` NGN. Ads that only take tiny or fixed-size orders are not real competitors
-    (they pulled the spread negative). Remaining stock is deliberately NOT used."""
+    (they pulled the spread negative). Only advertisers offering Bank Transfer (Africa) count, because
+    that is the payment method we trade on. Remaining stock is deliberately NOT used."""
     ads = []
     for i in items:
         lo, hi = float(i["minAmount"]), float(i["maxAmount"])
         if (i["recentExecuteRate"] >= 95 and i["recentOrderNum"] >= 100 and i["isOnline"]
-                and lo != hi and lo <= amount <= hi):
+                and lo != hi and lo <= amount <= hi
+                and BANK_TRANSFER_ID in (i.get("payments") or [])):
             ads.append({"price": float(i["price"]), "ad_id": i["id"],
                         "nick": i.get("nickName") or i["id"]})   # nick is used in memory only
     return ads
@@ -100,7 +105,11 @@ def confirmed_best(ads, want_high):
     (within TOL_PCT). `skipped` is how many better-priced advertisers were rejected as outliers.
     Returns ad=None when no price can be confirmed."""
     ordered = one_per_advertiser(ads, want_high)
+    top = [a["price"] for a in ordered[:REF_TOP]]
+    ref = sorted(top)[len(top) // 2] if top else 0
     for idx, ad in enumerate(ordered):
+        if abs(ad["price"] - ref) > ref * REF_TOL_PCT / 100:
+            continue   # far from the pack's reference price: a far-off cluster cannot confirm itself
         following = ordered[idx + 1: idx + 1 + LOOKAHEAD]
         tol = ad["price"] * TOL_PCT / 100
         support = sum(abs(n["price"] - ad["price"]) <= tol for n in following)
