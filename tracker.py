@@ -29,10 +29,12 @@ TOL_PCT = 0.15
 REF_TOP = 10         # the best REF_TOP advertisers set the reference price
 REF_TOL_PCT = 0.30   # a price further than this from that reference is an outlier, however many others sit at it
 
-# "Good time to enter" alert: the confirmed spread must be at least this wide in two checks in a row.
-WIDE_SPREAD_NGN = 7.0
-ALERT_COOLDOWN_HOURS = 3
+# "Good time to enter" alert, two levels. The spread must reach the level in two checks in a row.
+GOOD_SPREAD_NGN = 4.5
+VERY_GOOD_SPREAD_NGN = 7.0
+ALERT_COOLDOWN_HOURS = 2         # a higher level (good -> very good) is sent even inside the cooldown
 ALERT_STATE = "alert_state.txt"
+VOL_WINDOW = 4                   # volatility = average move of the mid price per check over the last 4 checks (~1 hour)
 
 # Daily summary: sent once a day, the first run at or after this Lagos hour.
 SUMMARY_HOUR = 21
@@ -176,12 +178,11 @@ def market_snapshot(now_dt):
     }
 
 
-def last_market_row():
+def load_market_rows():
     if not os.path.exists(MARKET_LOG):
-        return None
+        return []
     with open(MARKET_LOG, newline="") as f:
-        rows = list(csv.DictReader(f))
-    return rows[-1] if rows else None
+        return list(csv.DictReader(f))
 
 
 def profit_per_round_trip(capital, spread, buy_price):
@@ -190,29 +191,75 @@ def profit_per_round_trip(capital, spread, buy_price):
     return capital * (margin / buy_price) - BANK_CHARGE_NGN
 
 
-def maybe_alert(now_dt, snap, prev):
-    """Tell me when the spread is wide in two checks in a row (at most once per cooldown)."""
-    if snap is None or prev is None:
+def recent_volatility(rows, window=VOL_WINDOW):
+    """Average absolute move of the mid price per check over the last `window` checks."""
+    mids = [float(r["mid"]) for r in rows[-(window + 1):]]
+    if len(mids) < 3:
+        return None
+    return sum(abs(b - a) for a, b in zip(mids, mids[1:])) / (len(mids) - 1)
+
+
+def volatility_label(rows):
+    """Compare the last hour's volatility with the history: Active (top 30%), Normal, Quiet (bottom 30%)."""
+    now_v = recent_volatility(rows)
+    hist = []
+    for i in range(VOL_WINDOW + 1, len(rows)):
+        v = recent_volatility(rows[:i])
+        if v is not None:
+            hist.append(v)
+    if now_v is None or len(hist) < 20:
+        return now_v, "not enough history yet"
+    hist.sort()
+    if now_v >= hist[int(len(hist) * 0.7)]:
+        return now_v, "Active"
+    if now_v <= hist[int(len(hist) * 0.3)]:
+        return now_v, "Quiet"
+    return now_v, "Normal"
+
+
+def read_alert_state():
+    if not os.path.exists(ALERT_STATE):
+        return None, 0
+    raw = open(ALERT_STATE).read().strip()
+    t, _, lvl = raw.partition("|")
+    return datetime.strptime(t, "%Y-%m-%d %H:%M:%S").replace(tzinfo=LAGOS), int(lvl or 1)
+
+
+def maybe_alert(now_dt, snap, rows):
+    """Alert when the spread is good in two checks in a row. `rows` = earlier readings from the log."""
+    if snap is None or not rows:
         return
-    if snap["spread_ngn"] < WIDE_SPREAD_NGN or float(prev["spread_ngn"]) < WIDE_SPREAD_NGN:
+    level_of = lambda x: 2 if x >= VERY_GOOD_SPREAD_NGN else (1 if x >= GOOD_SPREAD_NGN else 0)
+    level = min(level_of(snap["spread_ngn"]), level_of(float(rows[-1]["spread_ngn"])))
+    if level == 0:
         return
-    if os.path.exists(ALERT_STATE):
-        last = datetime.strptime(open(ALERT_STATE).read().strip(), "%Y-%m-%d %H:%M:%S").replace(tzinfo=LAGOS)
-        if now_dt - last < timedelta(hours=ALERT_COOLDOWN_HOURS):
-            return
-    lines = [f"P2P spread alert ({snap['time']} Lagos)",
-             f"The market spread is wide: {snap['spread_ngn']} NGN ({snap['spread_pct']}%), "
-             "confirmed by other advertisers in two checks in a row.",
-             f"Competitors: highest Buy ad {snap['best_buy_ad']} (post your Buy ad just above it), "
-             f"lowest Sell ad {snap['best_sell_ad']} (post your Sell ad just below it).",
-             "If both your ads fill, one round trip would make about:"]
+    last_t, last_lvl = read_alert_state()
+    if last_t and now_dt - last_t < timedelta(hours=ALERT_COOLDOWN_HOURS) and level <= last_lvl:
+        return
+    vol, label = volatility_label(rows + [{"mid": snap["mid"]}])
+    vol_txt = f"{vol:.2f} NGN per check" if vol is not None else "n/a"
+    if level == 2:
+        head = "VERY GOOD time to enter"
+    else:
+        head = "Good time to enter"
+    if label == "Active":
+        verdict = "The market is moving, so there should be demand and supply. Ads are likely to fill."
+    elif label == "Quiet":
+        verdict = "The market is quiet. The margin is there, but ads may fill slowly."
+    else:
+        verdict = "Market activity is normal."
+    lines = [f"{head} - P2P spread alert ({snap['time']} Lagos)",
+             f"Spread {snap['spread_ngn']} NGN ({snap['spread_pct']}%), at this level in two checks in a row.",
+             f"Volatility over the last hour: {label} ({vol_txt}).", verdict, "",
+             f"Post your Buy ad just above {snap['best_buy_ad']} and your Sell ad just below {snap['best_sell_ad']}.",
+             "If both ads fill, one round trip would make about:"]
     for cap in CAPITALS:
         p = profit_per_round_trip(cap, snap["spread_ngn"], snap["best_buy_ad"])
         lines.append(f"  {cap:,} NGN: {p:+,.0f} NGN (after the {BANK_CHARGE_NGN} NGN bank charge)")
-    lines.append("A wide spread shows the margin, not how fast your ads will fill. Prices can move before you post.")
+    lines.append("A wide spread shows the margin, not how fast ads fill. Check the app before posting.")
     if send_telegram("\n".join(lines)):
         with open(ALERT_STATE, "w") as f:
-            f.write(now_dt.strftime("%Y-%m-%d %H:%M:%S"))
+            f.write(now_dt.strftime("%Y-%m-%d %H:%M:%S") + "|" + str(level))
 
 
 # ---------- daily summary ----------
@@ -352,13 +399,13 @@ def main():
 
     # 2) Merchant market log + alert. Wrapped so a problem here can never break the original log.
     try:
-        prev = last_market_row()
+        earlier = load_market_rows()
         snap = market_snapshot(now_dt)
         if snap:
             write_row(MARKET_LOG, MARKET_HEADER, [snap[k] for k in MARKET_HEADER])
             print("market spread", snap["spread_ngn"], "sell", snap["best_sell_ad"], "buy", snap["best_buy_ad"],
                   "skipped", snap["sell_skipped"], snap["buy_skipped"])
-        maybe_alert(now_dt, snap, prev)
+        maybe_alert(now_dt, snap, earlier)
     except Exception as e:
         print("market log failed:", type(e).__name__, e)
 
